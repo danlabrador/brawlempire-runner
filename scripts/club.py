@@ -1,7 +1,7 @@
 """Hourly: the club's member list, every member's profile (roster) and battle log. Keeps a compact history here,
 then sends the club app the member list (the source of truth for who still has access), rosters, and precomputed
 stats for the whole club and for each member. The app never computes stats itself."""
-import json, os, sys, urllib.parse
+import gzip, json, os, sys, urllib.parse
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -47,11 +47,39 @@ def save_new(new):
     return added
 
 
+def save_raw(raw):
+    """raw: [{"tag", "item"}], the API's battle log entries exactly as returned, for fields compact() drops (so a marker
+    found later, such as Mega Pig's, can still be applied to games played before it was known). One gzip file per run,
+    written once and never rewritten (a failed push can repeat rows: dedup on tag + battleTime). Git keeps pruned
+    files in its history, so the repo grows by roughly 25-60 MB a year. Returns how many."""
+    if not raw or not os.environ.get("DATA_DIR"):   # raw keeps tags and names: only ever in the private checkout
+        return 0
+    now = datetime.now(timezone.utc)
+    d = ROOT / "raw" / now.strftime("%Y-%m-%d")
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / (now.strftime("%H%M%S-%f") + ".jsonl.gz")
+    tmp = d / (f.name + ".part")   # removed by the commit step if a crash leaves it
+    with gzip.open(tmp, "wt") as out:
+        for r in raw:
+            out.write(json.dumps(r, separators=(",", ":")) + "\n")
+    tmp.replace(f)
+    return len(raw)
+
+
+def cutoff_month():
+    return (datetime.now(timezone.utc).replace(day=1) - timedelta(days=31 * KEEP_MONTHS)).strftime("%Y-%m")
+
+
 def prune():
-    cutoff = (datetime.now(timezone.utc).replace(day=1) - timedelta(days=31 * KEEP_MONTHS)).strftime("%Y-%m")
+    cutoff = cutoff_month()
     for f in (ROOT / "history").glob("*.json"):
         if f.stem < cutoff:
             f.unlink()
+    for d in (ROOT / "raw").glob("*"):
+        if d.is_dir() and d.name[:7] < cutoff:
+            for f in d.iterdir():
+                f.unlink()
+            d.rmdir()
 
 
 def chunks(items, n):
@@ -81,7 +109,9 @@ def main():
         club = s.get("/clubs/" + urllib.parse.quote("#" + CLUB))
         members = club.get("members") or []
         had = load()
-        rosters, new, failed, gaps, ranked = [], {}, [], [], {}
+        rosters, new, failed, gaps, ranked, raw = [], {}, [], [], {}, []
+        oldest = cutoff_month()
+        first_raw = not (ROOT / "raw").exists()   # the first run keeps every battle in the logs, not only the new ones
         for m in members:
             tag = canon(m["tag"])
             try:
@@ -94,12 +124,15 @@ def main():
             if isinstance(prof.get("rankedRank"), int):
                 ranked[tag] = {"rank": prof["rankedRank"], "elo": prof.get("rankedElo"), "best": prof.get("highestSeasonRankedRank")}
             rosters.append({"tag": tag, "brawlers": {str(b["id"]): {"name": b.get("name"), "power": b.get("power")} for b in prof.get("brawlers") or []}})
-            items = [it for it in log.get("items") or [] if it.get("battleTime")]
+            # battles older than the kept window would be pruned and re-added every run, so they are skipped
+            items = [it for it in log.get("items") or [] if it.get("battleTime") and f"{it['battleTime'][:4]}-{it['battleTime'][4:6]}" >= oldest]
             recs = {it["battleTime"]: compact(it, "#" + tag) for it in items}
             if had.get(tag) and len(items) >= 25 and not any(t in had[tag] for t in recs):
                 gaps.append(m.get("name") or tag)
             new[tag] = recs
+            raw += [{"tag": tag, "item": it} for it in items if first_raw or it["battleTime"] not in had.get(tag, {})]
 
+    kept_raw = save_raw(raw)   # before history: if this fails, the next run still sees these battles as new
     added = save_new(new)
     prune()
     data = load()
@@ -121,7 +154,7 @@ def main():
         print(f"::warning::All 25 games were new for {len(gaps)} member(s), so some earlier games were probably missed", flush=True)
     club_rec = stats["club"]["overall"]
     print(f"club {len(members)} members ({r.get('removed', 0)} lost access, {r.get('missingOnce', 0)} missing once); "
-          f"{len(failed)} profile(s) failed; {added} new battles; club ranked record {club_rec['w']}-{club_rec['l']}; "
+          f"{len(failed)} profile(s) failed; {added} new battles ({kept_raw} raw kept); club ranked record {club_rec['w']}-{club_rec['l']}; "
           f"{len(stats['games']['games'])} ranked games listed")
 
 
