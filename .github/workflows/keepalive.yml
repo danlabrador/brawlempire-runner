@@ -1,0 +1,23 @@
+# GitHub turns off scheduled workflows in a public repo after 60 days without activity. The refresh writes only to
+# the private history repo, so this commits a date here once a month to keep the 15-minute schedule running.
+name: Keepalive
+
+on:
+  schedule:
+    - cron: "23 3 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - run: |
+          date -u +%Y-%m-%d > .keepalive
+          git config user.name "keepalive"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .keepalive && git commit -q -m "keepalive" && git push -q
