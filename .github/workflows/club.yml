@@ -1,6 +1,7 @@
 # Every 15 minutes: the club's members, rosters and battle logs. Battle history is written to a separate PRIVATE
 # repo (checked out with a deploy key), the member list and stats go to the club app. This repo holds code only.
 # The Brawl Stars battle log keeps just the last 25 games per player, hence the short interval.
+# Times are off the hour (:07, :22, :37, :52) because GitHub delays the busy top-of-hour slot most.
 name: Club refresh
 
 on:
