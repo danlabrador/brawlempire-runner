@@ -170,10 +170,16 @@ def count_event(e, data, current, failed, now_ms):
     club when it ended (its stored roster), not for today's members. None: nothing worth storing."""
     kept = e.get("roster") if now_ms >= e["end"] + 7_200_000 else None
     roster = kept or current
-    out = build_event(event_from_app(e), data, [t for t in roster if kept or t not in failed])
+    ev = event_from_app(e)
+    if e.get("auto"):
+        maps = event_maps(ev, data)
+        # a finished event keeps the maps it was counted with, whatever later events added
+        ev["maps"] = set(e["picked"] if kept and e.get("picked") else auto_maps(maps, e.get("known") or []))
+        ev["unsure"] = {m["id"] for m in maps if looks_new(m)} - ev["maps"]
+    out = build_event(ev, data, [t for t in roster if kept or t not in failed])
     if kept and not out["by"]:
         return None   # its history has been pruned: keep the stored result
-    return {**out, "roster": roster, "v": e["updated"]}
+    return {**out, "roster": roster, "picked": sorted(ev["maps"]), "v": e["updated"]}
 
 
 def no_trophy_3v3(r):
@@ -211,6 +217,24 @@ def event_maps(ev, data):
     return sorted(out, key=lambda m: (m["before"] > 0, -m["games"], m["id"]))[:40]
 
 
+KNOWN_EVENT_MAPS = {15000367}   # Goldarm Gulch: Mega Pig, Nov 2026, before events were kept in the app
+NEW_MAP_PLAYERS = 3
+
+
+def looks_new(m):
+    """Far more no-trophy 3v3 games during the event than in the week before. Not "none before": one stray game must
+    not hide a real event map. On two events the event maps had none before; every other map was at 2.3 times or less."""
+    return m["games"] >= 5 * m["before"]
+
+
+def auto_maps(maps, known):
+    """The maps to count when the officers leave it to us. maps: event_maps(). A map from an earlier club event counts
+    as soon as it is played. A map that looks new counts once 3 members have played it: on ordinary days odd maps with
+    one or two players look new too (checked on 13 to 19 Dec 2026)."""
+    known = set(known) | KNOWN_EVENT_MAPS
+    return sorted(m["id"] for m in maps if m["id"] in known or (looks_new(m) and m["players"] >= NEW_MAP_PLAYERS))
+
+
 def build_event(ev, data, tags):
     """One club event: each given member's attacks, oldest first, including members with none. Left out: members
     whose saved games don't reach back to the start. Pass only members whose battle log was read this run. Either way,
@@ -223,7 +247,7 @@ def build_event(ev, data, tags):
         # no saved game from before the start: their log may not reach back that far, so claim nothing about them
         if not recs or min(recs) >= ev["start"]:
             continue
-        attacks, other, used = [], 0, 0
+        attacks, other, used, unsure = [], 0, 0, 0   # unsure: games on a map that looks new but isn't counted yet
         for t, r in sorted(recs.items()):
             if is_attack(ev, t, r):
                 counts = used < tickets_given(ev, t)   # "c": spent a ticket, so it counts
@@ -231,7 +255,8 @@ def build_event(ev, data, tags):
                 attacks.append({"c": counts, "t": t, "r": {"victory": "w", "defeat": "l"}.get(r.get("result"), "d"), "map": r.get("map")})
             elif ev["start"] <= t < ev["end"]:
                 other += 1
-        by[tag] = {"attacks": attacks, "other": other}
+                unsure += r.get("mapId") in ev.get("unsure", ()) and bool(no_trophy_3v3(r))
+        by[tag] = {"attacks": attacks, "other": other, **({"unsure": unsure} if unsure else {})}
     return {"id": ev["id"], "by": by, "maps": event_maps(ev, data)}
 
 

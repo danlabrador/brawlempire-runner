@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bs import build_event, count_event, event_from_app, needs_count
+from bs import auto_maps, build_event, count_event, event_from_app, needs_count
 
 S, DAY = 1797926400000, 86_400_000   # S: 2026-12-22 08:00 UTC
 ROW = {"id": "x", "start": S, "end": S + 3 * DAY, "tickets": 3, "maps": [15000008], "updated": S, "counted": None, "v": S}
@@ -70,4 +70,15 @@ maps = build_event(EV, {"X": {
     "20261222T101000.000Z": {**G, "mapId": 8, "trophyChange": 5}, "20261222T101500.000Z": {"type": "ranked", "mapId": 9, "rank": 1},
 }}, ["X"])["maps"]
 assert [(m["id"], m["before"], m["games"], m["players"]) for m in maps] == [(15000008, 0, 1, 1), (7, 1, 1, 1)], maps
+
+# automatic maps: known ones at once, new ones from 3 members, anything played the week before never (unless known)
+M = lambda i, before, players, games=9: {"id": i, "before": before, "players": players, "games": games}
+assert auto_maps([M(1, 0, 3), M(2, 0, 2), M(3, 5, 9), M(4, 5, 1), M(5, 1, 4)], [4]) == [1, 4, 5], "5: one stray game before the start"
+trio = {t: {"20261201T000000.000Z": {}, "20261222T100000.000Z": {**G, "mapId": 50}} for t in ("P", "Q", "R")}
+r = count_event(E(auto=True, maps=[], known=[]), trio, ["P", "Q", "R"], [], S + DAY)
+assert r["picked"] == [50] and all(len(v["attacks"]) == 1 for v in r["by"].values()), r
+r = count_event(E(auto=True, maps=[], known=[]), {"P": trio["P"]}, ["P"], [], S + DAY)
+assert r["picked"] == [] and r["by"]["P"] == {"attacks": [], "other": 1, "unsure": 1}, r
+r = count_event(E(auto=True, maps=[], known=[99], roster=["P"], picked=[50]), {"P": trio["P"]}, ["P"], [], S + 9 * DAY)
+assert r["picked"] == [50] and len(r["by"]["P"]["attacks"]) == 1, "a finished event keeps its maps"
 print("ok")
