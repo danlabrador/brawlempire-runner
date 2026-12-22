@@ -142,7 +142,8 @@ def compact(item, me, polled=None):
 # maps. The API has no marker for them: an attack comes back as a 3v3 "ranked" battle with no trophy change, on one of
 # the event's own event ids. Other trophy-less 3v3 pools run at the same time and ids are reused on other days, so both
 # the map list and the times matter.
-# "tickets": given to each member at the start and again every 24 hours; unused ones carry over. Games played with no
+# "tickets": given to each member at the start, and again every 24 hours unless "refill" is "once" (Mega Pig: 6 at the
+# start; Mega Tree: 3 a day); unused ones carry over. Games played with no
 # ticket left still show up in the log (joining clubmates) but the game doesn't count them: checked against the in-game
 # screen for 19 members on 22 Dec 2026.
 API_TIME = "%Y%m%dT%H%M%S.000Z"
@@ -154,7 +155,7 @@ def api_time(ms):
 
 
 def event_from_app(e):
-    return {"id": e["id"], "start": api_time(e["start"]), "end": api_time(e["end"]), "tickets": e["tickets"],
+    return {"id": e["id"], "start": api_time(e["start"]), "end": api_time(e["end"]), "tickets": e["tickets"], "refill": e.get("refill") or "daily",
             "days": max(1, -(-(e["end"] - e["start"]) // DAY_MS)), "maps": set(e["maps"])}
 
 
@@ -186,6 +187,8 @@ def is_attack(ev, t, r):
 
 
 def tickets_given(ev, t):
+    if ev["refill"] == "once":
+        return ev["tickets"]
     at = lambda s: datetime.strptime(s, "%Y%m%dT%H%M%S.%fZ")
     return ev["tickets"] * min(ev["days"], (at(t) - at(ev["start"])).days + 1)
 

@@ -36,6 +36,13 @@ assert counted(*day1, "20261223T075959", "20261223T080000") == [True] * 3 + [Fal
 assert counted("20261222T100000", *[f"20261223T09000{i}" for i in range(6)]) == [True] * 6 + [False], "unused carry over"
 assert counted(*[f"20261225T07590{i}" for i in range(9)], "20261225T075959") == [True] * 9 + [False], "nine in all"
 assert counted("20261225T080000") == [], "nothing after the end"
+# given once (Mega Pig: 6 at the start) against every day (Mega Tree: 3 a day), same 12 games over 3 days
+games = [f"202612{d}T1{i}0000" for d in (22, 23, 24) for i in range(4)]
+def total(**k):
+    e = event_from_app({**ROW, **k})
+    return sum(a["c"] for a in build_event(e, {"X": {"20261201T000000.000Z": {}, **{t + ".000Z": A for t in games}}}, ["X"])["by"]["X"]["attacks"])
+print("12 games in a 3-day event: 6 tickets once ->", total(tickets=6, refill="once"), "count; 3 a day ->", total(tickets=3, refill="daily"), "count")
+assert total(tickets=6, refill="once") == 6 and total(tickets=3, refill="daily") == 9 and total(tickets=3) == 9
 
 # which events get counted: running, just ended, never finished, or edited; a finished one stays frozen
 E = lambda **k: {**ROW, **k}
