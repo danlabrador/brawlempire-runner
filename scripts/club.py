@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bs import Fail, KeySession, build_games, build_log, build_stats, canon, compact, ingest, player_path
+from bs import Fail, KeySession, build_event, build_games, build_log, build_stats, canon, compact, ingest, player_path
 
 # the battle history lives in a separate private repo, checked out at DATA_DIR (default: this repo, as before)
 ROOT = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parent.parent).resolve()
@@ -142,6 +142,10 @@ def main():
         stats["p:" + tag] = {**build_stats(data.get(tag, {})), "log": build_log(data.get(tag, {}))}
         if tag in ranked: stats["p:" + tag]["ranked"] = ranked[tag]
     stats["games"] = build_games({tag: data.get(tag, {}) for tag in current})
+    try:   # an extra page: a fault here must not stop the member list, which decides who has access
+        stats["event"] = build_event(data, [t for t in current if t not in failed])
+    except Exception as e:
+        print(f"::warning::The club event was not updated ({type(e).__name__})", flush=True)
 
     r = ingest("POST", "/api/ingest/club", {
         "complete": True, "memberCount": len(members), "name": club.get("name"), "badge": club.get("badgeId"),

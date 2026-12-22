@@ -138,6 +138,41 @@ def compact(item, me, polled=None):
 
 
 
+# Club events (Mega Pig, Mega Tree). The API has no marker for them: an attack comes back as a 3v3 "ranked" battle with
+# no trophy change, on one of the event's own event ids. Other trophy-less 3v3 pools run at the same time and some ids
+# are reused by them on other days, so both the id list and the start matter. Newest last; the app shows the last one.
+# "tickets": attacks each member gets. Games past that still show up in the log (joining clubmates) but the game
+# doesn't count them: only the first ones do, checked against the in-game screen for 19 members on 22 Dec 2026.
+# "end" is optional (None: still running). Times are UTC in the API's format.
+EVENTS = [
+    {"id": "2026-12-mega-tree", "name": "Mega Tree", "start": "20261222T080000.000Z", "end": None, "tickets": 3,
+     "maps": {15000008, 15000924, 15000753, 15001155, 15001177}},
+]
+
+
+def is_attack(ev, t, r):
+    return (ev["start"] <= t and (not ev["end"] or t < ev["end"]) and r.get("type") == "ranked"
+            and r.get("trophyChange") is None and r.get("mapId") in ev["maps"])
+
+
+def build_event(data, tags):
+    """The newest club event: each given member's attacks, oldest first, including members with none. Pass only members
+    whose battle log was read this run: one that couldn't be read must not look like one with no attacks. data is
+    {tag: {battleTime: record}}. "other" counts their other games since the start, so someone who was online but
+    didn't attack can be told apart from someone who hasn't played."""
+    ev = EVENTS[-1]
+    by = {}
+    for tag in tags:
+        attacks, other = [], 0
+        for t, r in sorted(data.get(tag, {}).items()):
+            if is_attack(ev, t, r):
+                attacks.append({"t": t, "r": {"victory": "w", "defeat": "l"}.get(r.get("result"), "d"), "map": r.get("map")})
+            elif ev["start"] <= t and (not ev["end"] or t < ev["end"]):
+                other += 1
+        by[tag] = {"attacks": attacks, "other": other}
+    return {"id": ev["id"], "name": ev["name"], "start": ev["start"], "end": ev["end"], "tickets": ev["tickets"], "by": by}
+
+
 RESULTS = {"victory": "w", "defeat": "l"}
 GAMES_DAYS = 180
 LOG_MAX = 1500   # games per member in build_log: about 270 KB
