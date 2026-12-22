@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bs import Fail, KeySession, build_event, build_games, build_log, build_stats, canon, compact, ingest, player_path
+from bs import Fail, KeySession, needs_count, count_event, build_games, build_log, build_stats, canon, compact, ingest, player_path
 
 # the battle history lives in a separate private repo, checked out at DATA_DIR (default: this repo, as before)
 ROOT = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parent.parent).resolve()
@@ -143,7 +143,12 @@ def main():
         if tag in ranked: stats["p:" + tag]["ranked"] = ranked[tag]
     stats["games"] = build_games({tag: data.get(tag, {}) for tag in current})
     try:   # an extra page: a fault here must not stop the member list, which decides who has access
-        stats["event"] = build_event(data, [t for t in current if t not in failed])
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        for e in ingest("GET", "/api/ingest/events"):
+            if needs_count(e, now_ms):
+                counted = count_event(e, data, current, failed, now_ms)
+                if counted:
+                    stats["event:" + e["id"]] = counted
     except Exception as e:
         print(f"::warning::The club event was not updated ({type(e).__name__})", flush=True)
 

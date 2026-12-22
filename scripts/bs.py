@@ -138,16 +138,46 @@ def compact(item, me, polled=None):
 
 
 
-# Club events (Mega Pig, Mega Tree). The API has no marker for them: an attack comes back as a 3v3 "ranked" battle with
-# no trophy change, on one of the event's own event ids. Other trophy-less 3v3 pools run at the same time and some ids
-# are reused by them on other days, so both the id list and the start matter. Newest last; the app shows the last one.
-# "tickets": given to each member at the start and again every 24 hours, "days" times in all; unused ones carry over.
-# Games played with no ticket left still show up in the log (joining clubmates) but the game doesn't count them:
-# checked against the in-game screen for 19 members on 22 Dec 2026. Times are UTC in the API's format.
-EVENTS = [
-    {"id": "2026-12-mega-tree", "name": "Mega Tree", "start": "20261222T080000.000Z", "end": "20261225T080000.000Z", "tickets": 3, "days": 3,
-     "maps": {15000008, 15000924, 15000753, 15001155, 15001177}},
-]
+# Club events (Mega Pig, Mega Tree) are defined in the club app by the club's officers: name, start, end, tickets and
+# maps. The API has no marker for them: an attack comes back as a 3v3 "ranked" battle with no trophy change, on one of
+# the event's own event ids. Other trophy-less 3v3 pools run at the same time and ids are reused on other days, so both
+# the map list and the times matter.
+# "tickets": given to each member at the start and again every 24 hours; unused ones carry over. Games played with no
+# ticket left still show up in the log (joining clubmates) but the game doesn't count them: checked against the in-game
+# screen for 19 members on 22 Dec 2026.
+API_TIME = "%Y%m%dT%H%M%S.000Z"
+DAY_MS = 86_400_000
+
+
+def api_time(ms):
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime(API_TIME)
+
+
+def event_from_app(e):
+    return {"id": e["id"], "start": api_time(e["start"]), "end": api_time(e["end"]), "tickets": e["tickets"],
+            "days": max(1, -(-(e["end"] - e["start"]) // DAY_MS)), "maps": set(e["maps"])}
+
+
+def needs_count(e, now_ms):
+    """Count an event while it runs and for 2 hours after, then freeze it, so later leavers and joiners don't change
+    a finished result; count it again only when an officer changes what is counted ("v": the definition last counted)."""
+    return e["start"] <= now_ms and (now_ms < e["end"] + 7_200_000 or (e.get("counted") or 0) < e["end"] or e.get("v") != e["updated"])
+
+
+def count_event(e, data, current, failed, now_ms):
+    """The result to store for one event from the app. A finished event is recounted for the people who were in the
+    club when it ended (its stored roster), not for today's members. None: nothing worth storing."""
+    kept = e.get("roster") if now_ms >= e["end"] + 7_200_000 else None
+    roster = kept or current
+    out = build_event(event_from_app(e), data, [t for t in roster if kept or t not in failed])
+    if kept and not out["by"]:
+        return None   # its history has been pruned: keep the stored result
+    return {**out, "roster": roster, "v": e["updated"]}
+
+
+def no_trophy_3v3(r):
+    return (r.get("type") == "ranked" and r.get("trophyChange") is None and r.get("mapId")
+            and len(r.get("team") or []) == 2 and len(r.get("opp") or []) == 3)
 
 
 def is_attack(ev, t, r):
@@ -160,16 +190,38 @@ def tickets_given(ev, t):
     return ev["tickets"] * min(ev["days"], (at(t) - at(ev["start"])).days + 1)
 
 
-def build_event(data, tags):
-    """The newest club event: each given member's attacks, oldest first, including members with none. Pass only members
-    whose battle log was read this run: one that couldn't be read must not look like one with no attacks. data is
+def event_maps(ev, data):
+    """Maps to offer the officers: every map with trophy-less 3v3 games during the event, with how many games and
+    players, and how many such games it had in the 7 days before. An event's own maps have none before."""
+    week = (datetime.strptime(ev["start"], API_TIME) - timedelta(days=7)).strftime(API_TIME)
+    seen = {}
+    for tag, recs in data.items():
+        for t, r in recs.items():
+            if not (week <= t < ev["end"]) or not no_trophy_3v3(r):
+                continue
+            m = seen.setdefault(r["mapId"], {"id": r["mapId"], "name": r.get("map"), "mode": r.get("mode"), "games": 0, "before": 0, "who": set()})
+            if t >= ev["start"]:
+                m["games"] += 1; m["who"].add(tag)
+            else:
+                m["before"] += 1
+    out = [{**{k: v for k, v in m.items() if k != "who"}, "players": len(m["who"])} for m in seen.values() if m["games"]]
+    return sorted(out, key=lambda m: (m["before"] > 0, -m["games"], m["id"]))[:40]
+
+
+def build_event(ev, data, tags):
+    """One club event: each given member's attacks, oldest first, including members with none. Left out: members
+    whose saved games don't reach back to the start. Pass only members whose battle log was read this run. Either way,
+    someone who couldn't be checked must not look like someone with no attacks. data is
     {tag: {battleTime: record}}. "other" counts their other games since the start, so someone who was online but
     didn't attack can be told apart from someone who hasn't played."""
-    ev = EVENTS[-1]
     by = {}
     for tag in tags:
+        recs = data.get(tag, {})
+        # no saved game from before the start: their log may not reach back that far, so claim nothing about them
+        if not recs or min(recs) >= ev["start"]:
+            continue
         attacks, other, used = [], 0, 0
-        for t, r in sorted(data.get(tag, {}).items()):
+        for t, r in sorted(recs.items()):
             if is_attack(ev, t, r):
                 counts = used < tickets_given(ev, t)   # "c": spent a ticket, so it counts
                 used += counts
@@ -177,7 +229,7 @@ def build_event(data, tags):
             elif ev["start"] <= t < ev["end"]:
                 other += 1
         by[tag] = {"attacks": attacks, "other": other}
-    return {"id": ev["id"], "name": ev["name"], "start": ev["start"], "end": ev["end"], "tickets": ev["tickets"], "days": ev["days"], "by": by}
+    return {"id": ev["id"], "by": by, "maps": event_maps(ev, data)}
 
 
 RESULTS = {"victory": "w", "defeat": "l"}
