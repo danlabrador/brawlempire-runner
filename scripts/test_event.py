@@ -21,4 +21,14 @@ assert [a["r"] for a in by["AAA"]["attacks"]] == ["w", "l", "d"], by["AAA"]
 assert by["AAA"]["other"] == 3, by["AAA"]
 assert by["BBB"] == {"attacks": [], "other": 1}, by["BBB"]
 assert by["CCC"] == {"attacks": [], "other": 0}, by["CCC"]
+
+# tickets: 3 at the start, 3 more every 24 hours, unused ones carry over
+def counted(*times):
+    return [a["c"] for a in build_event({"X": {t + ".000Z": A for t in times}}, ["X"])["by"]["X"]["attacks"]]
+day1 = [f"20261222T10000{i}" for i in range(5)]
+assert counted(*day1) == [True] * 3 + [False] * 2
+assert counted(*day1, "20261223T075959", "20261223T080000") == [True] * 3 + [False] * 3 + [True], "refill at exactly 24 h"
+assert counted("20261222T100000", *[f"20261223T09000{i}" for i in range(6)]) == [True] * 6 + [False], "unused carry over"
+assert counted(*[f"20261225T07590{i}" for i in range(9)], "20261225T075959") == [True] * 9 + [False], "nine in all"
+assert counted("20261225T080000") == [], "nothing after the end"
 print("ok")
