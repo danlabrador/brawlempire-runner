@@ -1,7 +1,7 @@
 """Shared pieces for the Brawl Empire cloud jobs: the developer-portal key dance (keys are IP-locked and runners
 change IP), the Brawl Stars API, compact battle records, stats, and signed calls to the club app's ingest API.
 Standard library only. Never prints the password, the session token, the key or the ingest secret."""
-import base64, hashlib, hmac, http.cookiejar, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import base64, hashlib, hmac, http.cookiejar, json, os, re, statistics, sys, time, urllib.error, urllib.parse, urllib.request
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -174,8 +174,12 @@ def count_event(e, data, current, failed, now_ms):
     if e.get("auto"):
         maps = event_maps(ev, data)
         # a finished event keeps the maps it was counted with, whatever later events added
-        ev["maps"] = set(e["picked"] if kept and e.get("picked") else auto_maps(maps, e.get("known") or []))
-        ev["unsure"] = {m["id"] for m in maps if looks_new(m)} - ev["maps"]
+        # picked last run for the same definition; anything but a list of map ids is ignored, never a crash
+        last = e.get("picked") if e.get("v") == e["updated"] else None
+        same = [i for i in last if isinstance(i, int)] if isinstance(last, list) else []
+        ev["maps"] = set(e["picked"] if kept and e.get("picked") else auto_maps(maps, e.get("known") or [], same))
+        # games on a map 5 times busier than the week before that isn't counted: maybe attacks, so nobody is called out
+        ev["unsure"] = {m["id"] for m in maps if m["jump"]} - ev["maps"]
     out = build_event(ev, data, [t for t in roster if kept or t not in failed])
     if kept and not out["by"]:
         return None   # its history has been pruned: keep the stored result
@@ -214,25 +218,41 @@ def event_maps(ev, data):
             else:
                 m["before"] += 1
     out = [{**{k: v for k, v in m.items() if k != "who"}, "players": len(m["who"])} for m in seen.values() if m["games"]]
-    return sorted(out, key=lambda m: (m["before"] > 0, -m["games"], m["id"]))[:40]
+    return sorted(mark_new(out), key=lambda m: (m["before"] > 0, -m["games"], m["id"]))[:40]
 
 
 KNOWN_EVENT_MAPS = {15000367}   # Goldarm Gulch: Mega Pig, Nov 2026, before events were kept in the app
 NEW_MAP_PLAYERS = 3
+NEW_RATIO, CLUB_RATIO, BASELINE_MAPS = 5, 3, 3
+
+
+def mark_new(maps):
+    """Sets two flags on each of event_maps(). "jump": at least 5 times its no-trophy 3v3 games of the week before.
+    "new": that, and also 3 times what the club's other maps gained (the median, over at least 3 other maps with 3 or
+    more games the week before). Every map is played more as an event goes on (on Mega Tree ordinary maps went from
+    1.7 to 4 times the week before in 30 hours), so a fixed multiple lets ordinary maps creep in; the second bar rises
+    with them. A map is left out of its own comparison, so with few busy maps the bar stays at 5 times. Not "none
+    before": one stray game must not hide a real event map. Event maps had no games before on both events checked."""
+    rises = [(m["id"], m["games"] / m["before"]) for m in maps if m["before"] >= 3]
+    for m in maps:
+        others = [r for i, r in rises if i != m["id"]]
+        bar = max(NEW_RATIO, CLUB_RATIO * statistics.median(others)) if len(others) >= BASELINE_MAPS else NEW_RATIO
+        m["jump"] = m["games"] >= NEW_RATIO * m["before"]
+        m["new"] = m["games"] >= bar * m["before"]
+    return maps
 
 
 def looks_new(m):
-    """Far more no-trophy 3v3 games during the event than in the week before. Not "none before": one stray game must
-    not hide a real event map. On two events the event maps had none before; every other map was at 2.3 times or less."""
-    return m["games"] >= 5 * m["before"]
+    return m["new"]
 
 
-def auto_maps(maps, known):
+def auto_maps(maps, known, kept=()):
     """The maps to count when the officers leave it to us. maps: event_maps(). A map from an earlier club event counts
     as soon as it is played. A map that looks new counts once 3 members have played it: on ordinary days odd maps with
-    one or two players look new too (checked on 13 to 19 Dec 2026)."""
+    one or two players look new too (checked on 13 to 19 Dec 2026). kept: maps already picked for this version of the
+    event; they stay, because the bar for "new" rises as the event goes on and a pick must not come and go."""
     known = set(known) | KNOWN_EVENT_MAPS
-    return sorted(m["id"] for m in maps if m["id"] in known or (looks_new(m) and m["players"] >= NEW_MAP_PLAYERS))
+    return sorted({m["id"] for m in maps if m["id"] in known or (looks_new(m) and m["players"] >= NEW_MAP_PLAYERS)} | set(kept))
 
 
 def build_event(ev, data, tags):
